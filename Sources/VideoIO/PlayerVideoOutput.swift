@@ -89,6 +89,11 @@ public class PlayerVideoOutput: NSObject {
         self.attachCurrentPlayer()
     }
     
+    deinit {
+        // The run loop retains the display link, so it outlives us unless invalidated.
+        self.detachCurrentPlayer()
+    }
+    
     private func detachCurrentPlayer() {
         self.updatePlayerItem(nil)
         self.playerItemObservation?.invalidate()
