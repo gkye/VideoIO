@@ -79,6 +79,9 @@ public class AssetExportSession {
     
     private let pauseDispatchGroup = DispatchGroup()
     private var cancelled: Bool = false
+
+    // 'apac', Apple Positional Audio Codec.
+    private static let apacFormatID: FourCharCode = 0x61706163
     
     public init(asset: AVAsset, outputURL: URL, configuration: Configuration) async throws {
         self.asset = asset.copy() as! AVAsset
@@ -159,8 +162,17 @@ public class AssetExportSession {
         
         var audioTracks: [AVAssetTrack] = []
         if #available(iOS 15, *) {
-          audioTracks = try await self.asset.loadTracks(withMediaType: .audio)
-            .filterAsync { try await $0.load(.isEnabled) }
+          let allAudioTracks = try await self.asset.loadTracks(withMediaType: .audio)
+          audioTracks = try await allAudioTracks.filterAsync { try await $0.load(.isEnabled) }
+          // Spatial Audio (APAC) reads as 4-channel ambisonics, which a stereo writer rejects with -12780.
+          // Use the stereo track iPhone records beside it, even when that one is the disabled alternate.
+          let nonAPAC = try await allAudioTracks.filterAsync { track in
+            try await track.load(.formatDescriptions).allSatisfy { CMFormatDescriptionGetMediaSubType($0) != Self.apacFormatID }
+          }
+          let enabledNonAPAC = audioTracks.filter(nonAPAC.contains)
+          if enabledNonAPAC.count < audioTracks.count, let stereoTrack = nonAPAC.first {
+            audioTracks = enabledNonAPAC.isEmpty ? [stereoTrack] : enabledNonAPAC
+          }
         } else {
           audioTracks = self.asset.tracks(withMediaType: .audio)
         }
