@@ -205,6 +205,10 @@ public class AssetExportSession {
     
     private func encode(from output: AVAssetReaderOutput, to input: AVAssetWriterInput) -> Bool {
         while input.isReadyForMoreMediaData {
+            // cancel()'s own block waits behind this loop, which never leaves the queue when there is no audio to interleave.
+            if self.cancelled, self.reader.status == .reading {
+                self.reader.cancelReading()
+            }
             if self.reader.status != .reading || self.writer.status != .writing {
                 input.markAsFinished()
                 return false
