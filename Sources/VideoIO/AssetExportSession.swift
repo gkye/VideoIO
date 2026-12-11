@@ -161,6 +161,7 @@ public class AssetExportSession {
         }
         
         var audioTracks: [AVAssetTrack] = []
+        var audioChannels = 0
         if #available(iOS 15, *) {
           let allAudioTracks = try await self.asset.loadTracks(withMediaType: .audio)
           audioTracks = try await allAudioTracks.filterAsync { try await $0.load(.isEnabled) }
@@ -173,11 +174,28 @@ public class AssetExportSession {
           if enabledNonAPAC.count < audioTracks.count, let stereoTrack = nonAPAC.first {
             audioTracks = enabledNonAPAC.isEmpty ? [stereoTrack] : enabledNonAPAC
           }
+          for track in audioTracks {
+            for description in try await track.load(.formatDescriptions) {
+              audioChannels = max(audioChannels, Int(CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee.mChannelsPerFrame ?? 0))
+            }
+          }
         } else {
           audioTracks = self.asset.tracks(withMediaType: .audio)
         }
         if audioTracks.count > 0 {
-            let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: nil)
+            // The writer does not downmix: 4-channel audio into a stereo AAC input fails the first buffer with -12780.
+            var readerAudioSettings: [String: Any]? = nil
+            if let outputChannels = configuration.audioSettings[AVNumberOfChannelsKey] as? Int, audioChannels > outputChannels {
+                readerAudioSettings = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVLinearPCMBitDepthKey: 32,
+                    AVLinearPCMIsFloatKey: true,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                    AVNumberOfChannelsKey: outputChannels,
+                ]
+            }
+            let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: readerAudioSettings)
             audioOutput.alwaysCopiesSampleData = false
             audioOutput.audioMix = configuration.audioMix
             if self.reader.canAdd(audioOutput) {
