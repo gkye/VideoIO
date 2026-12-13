@@ -82,6 +82,10 @@ public class AssetExportSession {
 
     // 'apac', Apple Positional Audio Codec.
     private static let apacFormatID: FourCharCode = 0x61706163
+
+    private static func channelCount(_ descriptions: [CMFormatDescription]) -> Int {
+        descriptions.map { Int(CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame ?? 0) }.max() ?? 0
+    }
     
     public init(asset: AVAsset, outputURL: URL, configuration: Configuration) async throws {
         self.asset = asset.copy() as! AVAsset
@@ -165,19 +169,20 @@ public class AssetExportSession {
         if #available(iOS 15, *) {
           let allAudioTracks = try await self.asset.loadTracks(withMediaType: .audio)
           audioTracks = try await allAudioTracks.filterAsync { try await $0.load(.isEnabled) }
-          // Spatial Audio (APAC) reads as 4-channel ambisonics, which a stereo writer rejects with -12780.
-          // Use the stereo track iPhone records beside it, even when that one is the disabled alternate.
-          let nonAPAC = try await allAudioTracks.filterAsync { track in
-            try await track.load(.formatDescriptions).allSatisfy { CMFormatDescriptionGetMediaSubType($0) != Self.apacFormatID }
+          // Spatial Audio reads as 4-channel ambisonics (APAC from the camera, LPCM once Photos saves an edit),
+          // which a stereo writer rejects with -12780. Use the stereo track iPhone keeps beside it, even when disabled.
+          let outputChannels = configuration.audioSettings[AVNumberOfChannelsKey] as? Int ?? .max
+          let fitting = try await allAudioTracks.filterAsync { track in
+            let descriptions = try await track.load(.formatDescriptions)
+            return descriptions.allSatisfy { CMFormatDescriptionGetMediaSubType($0) != Self.apacFormatID }
+              && Self.channelCount(descriptions) <= outputChannels
           }
-          let enabledNonAPAC = audioTracks.filter(nonAPAC.contains)
-          if enabledNonAPAC.count < audioTracks.count, let stereoTrack = nonAPAC.first {
-            audioTracks = enabledNonAPAC.isEmpty ? [stereoTrack] : enabledNonAPAC
+          let enabledFitting = audioTracks.filter(fitting.contains)
+          if enabledFitting.count < audioTracks.count, let stereoTrack = fitting.first {
+            audioTracks = enabledFitting.isEmpty ? [stereoTrack] : enabledFitting
           }
           for track in audioTracks {
-            for description in try await track.load(.formatDescriptions) {
-              audioChannels = max(audioChannels, Int(CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee.mChannelsPerFrame ?? 0))
-            }
+            audioChannels = max(audioChannels, Self.channelCount(try await track.load(.formatDescriptions)))
           }
         } else {
           audioTracks = self.asset.tracks(withMediaType: .audio)
